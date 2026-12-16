@@ -34,6 +34,7 @@ import {
   verifyMagicBytes,
 } from "@/lib/security";
 import {
+  getAllowedReelOrientations,
   renderDownloadableReel,
   renderPosterPng,
   type RenderedReelResult,
@@ -45,6 +46,7 @@ import {
   type ChatSourceSummary,
   type MediaAsset,
   type ParsedMessage,
+  type ReelOrientation,
   type TierPlan,
   type YearAnalysis,
 } from "@/types/recap";
@@ -92,10 +94,19 @@ export function StudioWorkspace({
   const [isRenderingReel, setIsRenderingReel] = useState(false);
   const [reelProgress, setReelProgress] = useState(0);
   const [reelStatus, setReelStatus] = useState("");
+  const [reelOrientation, setReelOrientation] = useState<ReelOrientation>("landscape");
   const [renderedReel, setRenderedReel] = useState<RenderedReelResult | null>(null);
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
 
   const limits = TIER_LIMITS[plan];
+  const orientationPolicy = getAllowedReelOrientations(mediaAssets);
+
+  useEffect(() => {
+    if (!orientationPolicy.portraitAllowed && reelOrientation === "portrait") {
+      setReelOrientation("landscape");
+      setRenderedReel(null);
+    }
+  }, [orientationPolicy.portraitAllowed, reelOrientation]);
 
   const runAnalysis = useCallback(
     async (
@@ -380,15 +391,21 @@ export function StudioWorkspace({
 
   const handleRenderReel = async () => {
     if (!analysis) return;
+    const effectiveOrientation: ReelOrientation =
+      reelOrientation === "portrait" && !orientationPolicy.portraitAllowed
+        ? "landscape"
+        : reelOrientation;
+
     setIsRenderingReel(true);
     setReelProgress(4);
-    setReelStatus("Initializing 9:16 timeline…");
+    setReelStatus("Initializing uncropped timeline…");
 
     try {
       const result = await renderDownloadableReel({
         analysis,
         mediaAssets,
         plan,
+        orientation: effectiveOrientation,
         previewCanvas: reelCanvasRef.current,
         onProgress: (pct, label) => {
           setReelProgress(pct);
@@ -623,19 +640,22 @@ export function StudioWorkspace({
                   </div>
                 )}
 
-                {/* Media thumbnails */}
+                {/* Media thumbnails (uncropped preview + orientation tag) */}
                 {mediaAssets.length > 0 && (
                   <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
                     {mediaAssets.map((item) => (
                       <div
                         key={item.id}
-                        className="group relative aspect-[4/5] overflow-hidden rounded-xl border border-white/10 bg-black"
+                        className="group relative aspect-[4/5] overflow-hidden rounded-xl border border-white/10 bg-[#08090C] p-1"
                       >
+                        <span className="absolute left-1.5 top-1.5 z-10 rounded bg-black/75 px-1.5 py-0.5 font-mono-telemetry text-[8px] uppercase text-[#E8FF47]">
+                          {item.orientation}
+                        </span>
                         {item.thumbnailUrl ? (
                           <img
                             src={item.thumbnailUrl}
                             alt={item.name}
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-contain"
                           />
                         ) : (
                           <div className="flex h-full items-center justify-center">
@@ -842,7 +862,7 @@ export function StudioWorkspace({
                 }`}
               >
                 <Film className="h-3.5 w-3.5" />
-                9:16 Video Reel &amp; Poster Export
+                Video Reel &amp; Poster Export
               </button>
               <button
                 type="button"
@@ -871,39 +891,118 @@ export function StudioWorkspace({
             {/* TAB 2: VIDEO REEL EXPORTER */}
             {activeTab === "reel" && (
               <div className="grid items-start gap-8 lg:grid-cols-12">
-                <div className="lg:col-span-5">
-                  <div className="mx-auto max-w-[340px] overflow-hidden rounded-[2rem] border border-white/15 bg-black p-3 shadow-2xl">
-                    {renderedReel ? (
+                <div className="lg:col-span-6">
+                  <div
+                    className={`mx-auto overflow-hidden rounded-[1.75rem] border border-white/15 bg-black p-3 shadow-2xl ${
+                      reelOrientation === "landscape" ? "max-w-[560px]" : "max-w-[340px]"
+                    }`}
+                  >
+                    {renderedReel && renderedReel.orientation === reelOrientation ? (
                       <video
                         src={renderedReel.url}
                         controls
                         playsInline
-                        className="aspect-[9/16] w-full rounded-2xl bg-black object-cover"
+                        className={`w-full rounded-2xl bg-black object-contain ${
+                          reelOrientation === "landscape" ? "aspect-video" : "aspect-[9/16]"
+                        }`}
                       />
                     ) : (
                       <canvas
                         ref={reelCanvasRef}
-                        width={limits.exportResolution.width}
-                        height={limits.exportResolution.height}
-                        className="aspect-[9/16] w-full rounded-2xl bg-[#0B0C10]"
+                        width={
+                          reelOrientation === "landscape"
+                            ? limits.exportLandscapeResolution.width
+                            : limits.exportResolution.width
+                        }
+                        height={
+                          reelOrientation === "landscape"
+                            ? limits.exportLandscapeResolution.height
+                            : limits.exportResolution.height
+                        }
+                        className={`w-full rounded-2xl bg-[#0B0C10] ${
+                          reelOrientation === "landscape" ? "aspect-video" : "aspect-[9/16]"
+                        }`}
                       />
                     )}
                   </div>
                 </div>
 
-                <div className="space-y-6 lg:col-span-7">
+                <div className="space-y-6 lg:col-span-6">
                   <div className="rounded-3xl border border-white/10 bg-[#131418] p-7">
                     <span className="font-mono-telemetry text-[11px] uppercase tracking-widest text-[#E8FF47]">
-                      9:16 Cut &amp; Audio Engine · {limits.exportResolution.label}
+                      Uncropped Cut &amp; Audio Engine ·{" "}
+                      {reelOrientation === "landscape"
+                        ? limits.exportLandscapeResolution.label
+                        : limits.exportResolution.label}
                     </span>
                     <h3 className="mt-2 font-serif-editorial text-3xl">
                       Downloadable Edited Year Reel
                     </h3>
                     <p className="mt-2 text-sm leading-relaxed text-[#9B978E]">
-                      Synthesizes your uploaded clips, Ken Burns photo pans, Scrapbook/Kinetic/Cinema
-                      transitions, chat quotes, and a matching Web Audio score into a single
-                      downloadable video file.
+                      Every uploaded photo and clip appears completely uncropped as it is—never
+                      sliced at the edges. Landscape (16:9) supports both portrait and landscape
+                      media; Portrait (9:16) is enabled exclusively for portrait-only media.
                     </p>
+
+                    {/* Orientation Rule Selector */}
+                    <div className="mt-5 space-y-2.5">
+                      <span className="block font-mono-telemetry text-[11px] uppercase tracking-wider text-[#9B978E]">
+                        Video Orientation ({orientationPolicy.portraitCount} portrait ·{" "}
+                        {orientationPolicy.landscapeCount} landscape)
+                      </span>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReelOrientation("landscape");
+                            setRenderedReel(null);
+                          }}
+                          className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                            reelOrientation === "landscape"
+                              ? "border-[#E8FF47] bg-[#E8FF47]/15 text-[#E8FF47]"
+                              : "border-white/12 bg-white/[0.02] text-[#F2EFE9] hover:border-white/30"
+                          }`}
+                        >
+                          <div className="font-mono-telemetry text-xs font-bold uppercase">
+                            Landscape (16:9)
+                          </div>
+                          <div className="mt-0.5 text-[11px] opacity-75">
+                            Portrait &amp; Landscape
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!orientationPolicy.portraitAllowed}
+                          onClick={() => {
+                            setReelOrientation("portrait");
+                            setRenderedReel(null);
+                          }}
+                          className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                            !orientationPolicy.portraitAllowed
+                              ? "cursor-not-allowed border-white/10 bg-white/[0.01] text-[#9B978E]/50"
+                              : reelOrientation === "portrait"
+                                ? "border-[#E8FF47] bg-[#E8FF47]/15 text-[#E8FF47]"
+                                : "border-white/12 bg-white/[0.02] text-[#F2EFE9] hover:border-white/30"
+                          }`}
+                        >
+                          <div className="font-mono-telemetry text-xs font-bold uppercase">
+                            Portrait (9:16)
+                          </div>
+                          <div className="mt-0.5 text-[11px] opacity-75">
+                            {orientationPolicy.portraitAllowed
+                              ? "Portrait media only"
+                              : "Locked (landscape present)"}
+                          </div>
+                        </button>
+                      </div>
+
+                      {orientationPolicy.blockReason && (
+                        <div className="rounded-xl border border-[#D4A359]/35 bg-[#D4A359]/10 px-3.5 py-2.5 text-xs text-[#EAE6DF]">
+                          {orientationPolicy.blockReason}
+                        </div>
+                      )}
+                    </div>
 
                     {isRenderingReel && (
                       <div className="mt-6 space-y-2">
@@ -935,7 +1034,9 @@ export function StudioWorkspace({
                         ) : (
                           <>
                             <Film className="h-4 w-4" />
-                            {renderedReel ? "Re-Render Video Reel" : "Render 9:16 Video Reel"}
+                            {renderedReel
+                              ? "Re-Render Video Reel"
+                              : `Render ${reelOrientation === "landscape" ? "16:9" : "9:16"} Video Reel`}
                           </>
                         )}
                       </button>
@@ -943,7 +1044,7 @@ export function StudioWorkspace({
                       {renderedReel && (
                         <a
                           href={renderedReel.url}
-                          download={`afterglow-${analysis.year}-reel.${renderedReel.extension}`}
+                          download={`afterglow-${analysis.year}-${renderedReel.orientation}-reel.${renderedReel.extension}`}
                           className="inline-flex items-center gap-2 rounded-full bg-[#F2EFE9] px-6 py-3.5 text-sm font-bold text-[#0B0B0D] transition hover:bg-white"
                         >
                           <Download className="h-4 w-4" />
@@ -958,7 +1059,7 @@ export function StudioWorkspace({
                         <img
                           src={posterUrl}
                           alt="2026 Archive Poster"
-                          className="h-36 w-28 rounded-xl border border-white/15 object-cover"
+                          className="h-36 w-28 rounded-xl border border-white/15 bg-black object-contain"
                         />
                         <div>
                           <div className="font-display text-base font-bold">

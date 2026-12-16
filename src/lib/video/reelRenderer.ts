@@ -2,6 +2,7 @@ import type {
   AestheticMode,
   ChapterSlide,
   MediaAsset,
+  ReelOrientation,
   TierPlan,
   YearAnalysis,
 } from "@/types/recap";
@@ -15,14 +16,55 @@ export interface RenderedReelResult {
   durationSec: number;
   width: number;
   height: number;
+  orientation: ReelOrientation;
+}
+
+export interface OrientationPolicy {
+  portraitAllowed: boolean;
+  landscapeAllowed: boolean;
+  recommended: ReelOrientation;
+  landscapeCount: number;
+  portraitCount: number;
+  squareCount: number;
+  blockReason?: string;
+}
+
+export function getAllowedReelOrientations(
+  mediaAssets: MediaAsset[]
+): OrientationPolicy {
+  let landscapeCount = 0;
+  let portraitCount = 0;
+  let squareCount = 0;
+
+  for (const m of mediaAssets) {
+    if (m.orientation === "landscape") landscapeCount++;
+    else if (m.orientation === "portrait") portraitCount++;
+    else squareCount++;
+  }
+
+  // Landscape videos support both portrait & landscape uncropped.
+  // Portrait videos are strictly restricted to portrait-only media (no landscape items).
+  const portraitAllowed = landscapeCount === 0;
+  const recommended: ReelOrientation =
+    landscapeCount > 0 ? "landscape" : portraitCount > 0 ? "portrait" : "landscape";
+
+  return {
+    portraitAllowed,
+    landscapeAllowed: true,
+    recommended,
+    landscapeCount,
+    portraitCount,
+    squareCount,
+    blockReason: portraitAllowed
+      ? undefined
+      : `Portrait video is disabled because your upload includes ${landscapeCount} landscape item${
+          landscapeCount === 1 ? "" : "s"
+        }. Landscape video (16:9) supports both portrait & landscape items with zero cropping.`,
+  };
 }
 
 function easeOutExpo(t: number): number {
   return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
-}
-
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
 function wrapTextLines(
@@ -51,50 +93,37 @@ function wrapTextLines(
   return lines;
 }
 
-function drawCoverMedia(
+/**
+ * Draws the entire image or video frame completely uncropped (`contain`)
+ * inside (dx, dy, dw, dh), returning the exact rendered bounds.
+ */
+function drawContainMedia(
   ctx: CanvasRenderingContext2D,
   source: HTMLImageElement | HTMLVideoElement,
   dx: number,
   dy: number,
   dw: number,
   dh: number,
-  zoom = 1,
-  panX = 0
-) {
+  scaleFactor = 1
+): { ox: number; oy: number; drawW: number; drawH: number } {
   const sw =
     source instanceof HTMLVideoElement ? source.videoWidth || 720 : source.naturalWidth || 720;
   const sh =
     source instanceof HTMLVideoElement ? source.videoHeight || 960 : source.naturalHeight || 960;
-  if (!sw || !sh) return;
 
-  const targetRatio = dw / dh;
-  const srcRatio = sw / sh;
-
-  let sx = 0;
-  let sy = 0;
-  let sWidth = sw;
-  let sHeight = sh;
-
-  if (srcRatio > targetRatio) {
-    sWidth = sh * targetRatio;
-    sx = (sw - sWidth) / 2;
-  } else {
-    sHeight = sw / targetRatio;
-    sy = (sh - sHeight) / 2;
+  if (!sw || !sh) {
+    return { ox: dx, oy: dy, drawW: dw, drawH: dh };
   }
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(dx, dy, dw, dh);
-  ctx.clip();
+  const clampedScale = Math.min(1, Math.max(0.85, scaleFactor));
+  const fitScale = Math.min(dw / sw, dh / sh) * clampedScale;
+  const drawW = sw * fitScale;
+  const drawH = sh * fitScale;
+  const ox = dx + (dw - drawW) / 2;
+  const oy = dy + (dh - drawH) / 2;
 
-  const zw = dw * zoom;
-  const zh = dh * zoom;
-  const ox = dx - (zw - dw) / 2 + panX * 18;
-  const oy = dy - (zh - dh) / 2;
-
-  ctx.drawImage(source, sx, sy, sWidth, sHeight, ox, oy, zw, zh);
-  ctx.restore();
+  ctx.drawImage(source, 0, 0, sw, sh, ox, oy, drawW, drawH);
+  return { ox, oy, drawW, drawH };
 }
 
 function drawFilmGrain(
@@ -171,7 +200,10 @@ function createProceduralSoundtrack(
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, ctx.currentTime);
     master.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + 1.2);
-    master.gain.setValueAtTime(0.18, Math.max(ctx.currentTime + 1.3, ctx.currentTime + durationSec - 1.4));
+    master.gain.setValueAtTime(
+      0.18,
+      Math.max(ctx.currentTime + 1.3, ctx.currentTime + durationSec - 1.4)
+    );
     master.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationSec);
 
     const filter = ctx.createBiquadFilter();
@@ -245,104 +277,106 @@ function createProceduralSoundtrack(
   }
 }
 
-function drawChapterFrame(params: {
+function drawStyledUncroppedMedia(params: {
   ctx: CanvasRenderingContext2D;
-  width: number;
-  height: number;
   chapter: ChapterSlide;
-  localProgress: number; // 0..1 within chapter
-  frameSeed: number;
-  mediaMap: Map<string, HTMLImageElement | HTMLVideoElement>;
-  watermark: boolean;
-  year: number;
+  mediaEl: HTMLImageElement | HTMLVideoElement | undefined;
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  localProgress: number;
+  enter: number;
+  baseScale: number;
 }) {
-  const { ctx, width, height, chapter, localProgress, frameSeed, mediaMap, watermark, year } =
+  const { ctx, chapter, mediaEl, boxX, boxY, boxW, boxH, localProgress, enter, baseScale } =
     params;
 
-  const enter = easeOutExpo(Math.min(1, localProgress / 0.24));
-  const exit = localProgress > 0.86 ? (localProgress - 0.86) / 0.14 : 0;
-  const mediaEl = chapter.mediaIds.map((id) => mediaMap.get(id)).find(Boolean);
-
-  // Background base
-  ctx.fillStyle = chapter.bgColor;
-  ctx.fillRect(0, 0, width, height);
+  // Gentle settle animation strictly <= 1.0 so zero pixels are ever cropped
+  const scale = 0.96 + 0.04 * easeOutExpo(Math.min(1, localProgress / 0.35));
 
   if (chapter.dominantMode === "scrapbook") {
-    // Warm paper wash + subtle radial glow
-    const grad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.35,
-      20,
-      width * 0.5,
-      height * 0.45,
-      width * 0.9
-    );
-    grad.addColorStop(0, "#FBF7F0");
-    grad.addColorStop(1, "#EAE1D3");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
-
-    drawFilmGrain(ctx, width, height, 0.035, frameSeed);
-
-    // Polaroid card center
-    const cardW = width * 0.78;
-    const cardH = height * 0.44;
-    const cardX = (width - cardW) / 2;
-    const cardY = height * 0.17 + (1 - enter) * 44;
-    const tilt = ((chapter.index % 2 === 0 ? -1 : 1) * 1.8 * Math.PI) / 180;
+    const pad = Math.round(baseScale * 0.022);
+    const footerPad = Math.round(baseScale * 0.055);
+    const tilt = ((chapter.index % 2 === 0 ? -1 : 1) * 1.4 * Math.PI) / 180;
 
     ctx.save();
-    ctx.translate(width / 2, cardY + cardH / 2);
+    ctx.translate(boxX + boxW / 2, boxY + boxH / 2);
     ctx.rotate(tilt);
-    ctx.translate(-width / 2, -(cardY + cardH / 2));
+    ctx.translate(-(boxX + boxW / 2), -(boxY + boxH / 2));
 
-    ctx.shadowColor = "rgba(30,27,24,0.16)";
-    ctx.shadowBlur = 32;
-    ctx.shadowOffsetY = 14;
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(cardX, cardY, cardW, cardH);
-    ctx.shadowColor = "transparent";
+    // Measure exact uncropped image bounds first
+    let bounds = {
+      ox: boxX + pad,
+      oy: boxY + pad,
+      drawW: boxW - pad * 2,
+      drawH: boxH - pad - footerPad,
+    };
 
-    const innerPad = width * 0.035;
-    const mediaH = cardH * 0.82;
     if (mediaEl) {
-      drawCoverMedia(
-        ctx,
-        mediaEl,
-        cardX + innerPad,
-        cardY + innerPad,
-        cardW - innerPad * 2,
-        mediaH,
-        1 + localProgress * 0.06
-      );
-    } else {
-      ctx.fillStyle = chapter.accentColor;
-      ctx.fillRect(cardX + innerPad, cardY + innerPad, cardW - innerPad * 2, mediaH);
+      const sw =
+        mediaEl instanceof HTMLVideoElement
+          ? mediaEl.videoWidth || 720
+          : mediaEl.naturalWidth || 720;
+      const sh =
+        mediaEl instanceof HTMLVideoElement
+          ? mediaEl.videoHeight || 960
+          : mediaEl.naturalHeight || 960;
+      const availW = boxW - pad * 2;
+      const availH = boxH - pad - footerPad;
+      const fit = Math.min(availW / sw, availH / sh) * scale;
+      const drawW = sw * fit;
+      const drawH = sh * fit;
+      bounds = {
+        ox: boxX + (boxW - drawW) / 2,
+        oy: boxY + (boxH - footerPad - drawH) / 2,
+        drawW,
+        drawH,
+      };
     }
 
-    // Masking tape strips
-    ctx.fillStyle = "rgba(218, 198, 165, 0.72)";
-    ctx.fillRect(cardX + cardW * 0.38, cardY - 14, cardW * 0.24, 28);
-
-    // Handwritten note strip on polaroid bottom
-    ctx.fillStyle = "#4A4138";
-    ctx.font = `italic ${Math.round(width * 0.032)}px Georgia, serif`;
-    ctx.fillText(chapter.eyebrow, cardX + innerPad, cardY + cardH - 22);
-    ctx.restore();
-  } else if (chapter.dominantMode === "kinetic") {
-    // High-contrast kinetic backdrop
-    ctx.fillStyle = "#0F1014";
-    ctx.fillRect(0, 0, width, height);
-
-    // Full-bleed angled or punchy media window
-    const boxW = width * 0.88;
-    const boxH = height * 0.46;
-    const boxX = (width - boxW) / 2;
-    const boxY = height * 0.14;
-    const zoom = 1.0 + easeInOutCubic(localProgress) * 0.1;
+    // Polaroid mat hugs the exact uncropped image!
+    ctx.shadowColor = "rgba(30,27,24,0.18)";
+    ctx.shadowBlur = 28;
+    ctx.shadowOffsetY = 12;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(
+      bounds.ox - pad,
+      bounds.oy - pad,
+      bounds.drawW + pad * 2,
+      bounds.drawH + pad + footerPad
+    );
+    ctx.shadowColor = "transparent";
 
     if (mediaEl) {
-      drawCoverMedia(ctx, mediaEl, boxX, boxY, boxW, boxH, zoom, localProgress - 0.5);
+      drawContainMedia(ctx, mediaEl, bounds.ox, bounds.oy, bounds.drawW, bounds.drawH, 1);
+    } else {
+      ctx.fillStyle = chapter.accentColor;
+      ctx.fillRect(bounds.ox, bounds.oy, bounds.drawW, bounds.drawH);
+    }
+
+    // Masking tape strip centered on top edge of polaroid
+    const tapeW = Math.min(bounds.drawW * 0.35, baseScale * 0.22);
+    const tapeH = Math.round(baseScale * 0.032);
+    ctx.fillStyle = "rgba(218, 198, 165, 0.78)";
+    ctx.fillRect(
+      bounds.ox + bounds.drawW / 2 - tapeW / 2,
+      bounds.oy - pad - tapeH / 2,
+      tapeW,
+      tapeH
+    );
+
+    ctx.fillStyle = "#4A4138";
+    ctx.font = `italic ${Math.round(baseScale * 0.026)}px Georgia, serif`;
+    ctx.fillText(chapter.eyebrow, bounds.ox, bounds.oy + bounds.drawH + footerPad * 0.62);
+    ctx.restore();
+    return;
+  }
+
+  if (chapter.dominantMode === "kinetic") {
+    let bounds = { ox: boxX, oy: boxY, drawW: boxW, drawH: boxH };
+    if (mediaEl) {
+      bounds = drawContainMedia(ctx, mediaEl, boxX, boxY, boxW, boxH, scale);
     } else {
       const kGrad = ctx.createLinearGradient(boxX, boxY, boxX + boxW, boxY + boxH);
       kGrad.addColorStop(0, "#1E222B");
@@ -351,142 +385,278 @@ function drawChapterFrame(params: {
       ctx.fillRect(boxX, boxY, boxW, boxH);
     }
 
-    // Kinetic accent bar sweep
-    const barW = boxW * enter;
-    ctx.fillStyle = chapter.accentColor;
-    ctx.fillRect(boxX, boxY + boxH - 8, barW, 8);
+    // Sharp kinetic frame & sweeping accent bar around exact image bounds
+    ctx.strokeStyle = "rgba(255,255,255,0.16)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bounds.ox, bounds.oy, bounds.drawW, bounds.drawH);
 
-    // Corner telemetry badge
     ctx.fillStyle = chapter.accentColor;
-    ctx.fillRect(boxX, boxY - 38, Math.min(280, barW), 26);
-    ctx.fillStyle = "#0F1014";
-    ctx.font = `700 ${Math.round(width * 0.025)}px monospace`;
-    ctx.fillText(chapter.eyebrow, boxX + 12, boxY - 19);
+    ctx.fillRect(bounds.ox, bounds.oy + bounds.drawH - 6, bounds.drawW * enter, 6);
+
+    const badgeW = Math.min(bounds.drawW, Math.round(baseScale * 0.38) * enter);
+    ctx.fillStyle = chapter.accentColor;
+    ctx.fillRect(bounds.ox, bounds.oy - 32, badgeW, 24);
+    if (badgeW > 80) {
+      ctx.fillStyle = "#0F1014";
+      ctx.font = `700 ${Math.round(baseScale * 0.021)}px monospace`;
+      ctx.fillText(chapter.eyebrow, bounds.ox + 10, bounds.oy - 14);
+    }
+    return;
+  }
+
+  // Cinema mode: uncropped full frame inside subtle theater border + timecode HUD
+  let bounds = { ox: boxX, oy: boxY, drawW: boxW, drawH: boxH };
+  if (mediaEl) {
+    bounds = drawContainMedia(ctx, mediaEl, boxX, boxY, boxW, boxH, scale);
   } else {
-    // Cinema mode: full-bleed atmospheric frame with 2.39:1 letterbox cues + grain
+    ctx.fillStyle = "#141820";
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+  }
+
+  ctx.strokeStyle = "rgba(201,154,91,0.55)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(bounds.ox, bounds.oy, bounds.drawW, bounds.drawH);
+
+  ctx.fillStyle = "rgba(234,230,223,0.68)";
+  ctx.font = `500 ${Math.round(baseScale * 0.02)}px monospace`;
+  ctx.fillText(`24FPS // ${chapter.eyebrow}`, bounds.ox, bounds.oy - 12);
+}
+
+function drawChapterFrame(params: {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  orientation: ReelOrientation;
+  chapter: ChapterSlide;
+  localProgress: number;
+  frameSeed: number;
+  mediaMap: Map<string, HTMLImageElement | HTMLVideoElement>;
+  watermark: boolean;
+  year: number;
+}) {
+  const {
+    ctx,
+    width,
+    height,
+    orientation,
+    chapter,
+    localProgress,
+    frameSeed,
+    mediaMap,
+    watermark,
+    year,
+  } = params;
+
+  const enter = easeOutExpo(Math.min(1, localProgress / 0.24));
+  const exit = localProgress > 0.86 ? (localProgress - 0.86) / 0.14 : 0;
+  const mediaEl = chapter.mediaIds.map((id) => mediaMap.get(id)).find(Boolean);
+  const baseScale = Math.min(width, height);
+
+  // Mode Background Wash
+  if (chapter.dominantMode === "scrapbook") {
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.4,
+      20,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.85
+    );
+    grad.addColorStop(0, "#FBF7F0");
+    grad.addColorStop(1, "#EAE1D3");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    drawFilmGrain(ctx, width, height, 0.035, frameSeed);
+  } else if (chapter.dominantMode === "kinetic") {
+    ctx.fillStyle = "#0F1014";
+    ctx.fillRect(0, 0, width, height);
+  } else {
     ctx.fillStyle = "#090A0D";
     ctx.fillRect(0, 0, width, height);
-
-    const frameH = height * 0.46;
-    const frameY = height * 0.16;
-    if (mediaEl) {
-      drawCoverMedia(
-        ctx,
-        mediaEl,
-        0,
-        frameY,
-        width,
-        frameH,
-        1.02 + localProgress * 0.07
-      );
-    }
-
-    // Cinema vignette & dark gradient fade
-    const vig = ctx.createLinearGradient(0, frameY, 0, frameY + frameH);
-    vig.addColorStop(0, "rgba(9,10,13,0.75)");
-    vig.addColorStop(0.25, "rgba(9,10,13,0.08)");
-    vig.addColorStop(0.75, "rgba(9,10,13,0.12)");
-    vig.addColorStop(1, "rgba(9,10,13,0.92)");
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, frameY, width, frameH);
-
-    // Letterbox border lines
-    ctx.fillStyle = "rgba(201,154,91,0.55)";
-    ctx.fillRect(width * 0.07, frameY, width * 0.86, 1.5);
-    ctx.fillRect(width * 0.07, frameY + frameH, width * 0.86, 1.5);
-
-    drawFilmGrain(ctx, width, height, 0.045, frameSeed);
-
-    // Subtle film HUD
-    ctx.fillStyle = "rgba(234,230,223,0.65)";
-    ctx.font = `500 ${Math.round(width * 0.024)}px monospace`;
-    ctx.fillText(
-      `24FPS // ${chapter.eyebrow}`,
-      width * 0.07,
-      frameY - 18
-    );
+    drawFilmGrain(ctx, width, height, 0.04, frameSeed);
   }
 
-  // Typography & Narrative Overlay (Lower Third)
-  const textX = width * 0.08;
-  const maxTextW = width * 0.84;
-  let cursorY = height * 0.68 + (1 - enter) * 24;
+  // Dedicated Landscape (16:9) vs Portrait (9:16) composition
+  if (orientation === "landscape") {
+    // Left 55%: uncropped media stage
+    drawStyledUncroppedMedia({
+      ctx,
+      chapter,
+      mediaEl,
+      boxX: width * 0.045,
+      boxY: height * 0.11 + (1 - enter) * 18,
+      boxW: width * 0.52,
+      boxH: height * 0.78,
+      localProgress,
+      enter,
+      baseScale,
+    });
 
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, enter * (1 - exit * 0.85)));
+    // Right 37%: editorial narrative column (zero overlap with media!)
+    const textX = width * 0.605;
+    const maxTextW = width * 0.35;
+    let cursorY = height * 0.22 + (1 - enter) * 18;
 
-  // Mode tag pill
-  ctx.fillStyle = chapter.accentColor;
-  ctx.font = `600 ${Math.round(width * 0.024)}px monospace`;
-  ctx.fillText(
-    `${chapter.dominantMode.toUpperCase()} BLEND · ${chapter.blendWeights.scrapbook}/${chapter.blendWeights.kinetic}/${chapter.blendWeights.cinema}`,
-    textX,
-    cursorY
-  );
-  cursorY += height * 0.045;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, enter * (1 - exit * 0.85)));
 
-  // Headline
-  ctx.fillStyle = chapter.inkColor;
-  ctx.font =
-    chapter.dominantMode === "kinetic"
-      ? `800 ${Math.round(width * 0.068)}px system-ui, sans-serif`
-      : `600 ${Math.round(width * 0.066)}px Georgia, serif`;
-  const titleLines = wrapTextLines(ctx, chapter.title, maxTextW, 2);
-  for (const line of titleLines) {
-    ctx.fillText(line, textX, cursorY);
-    cursorY += height * 0.056;
-  }
-
-  cursorY += height * 0.012;
-
-  // Narrative or Quote
-  const bodyCopy = chapter.quote ? `"${chapter.quote.text}"` : chapter.narrative;
-  ctx.fillStyle =
-    chapter.dominantMode === "scrapbook"
-      ? "rgba(30,27,24,0.8)"
-      : "rgba(244,241,234,0.82)";
-  ctx.font = `400 ${Math.round(width * 0.032)}px system-ui, sans-serif`;
-  const bodyLines = wrapTextLines(ctx, bodyCopy, maxTextW, 3);
-  for (const line of bodyLines) {
-    ctx.fillText(line, textX, cursorY);
-    cursorY += height * 0.033;
-  }
-
-  if (chapter.quote) {
-    cursorY += 6;
     ctx.fillStyle = chapter.accentColor;
-    ctx.font = `500 ${Math.round(width * 0.025)}px monospace`;
+    ctx.font = `600 ${Math.round(baseScale * 0.022)}px monospace`;
     ctx.fillText(
-      `— ${chapter.quote.author} · ${chapter.quote.platform.toUpperCase()} (${chapter.quote.dateLabel})`,
+      `${chapter.dominantMode.toUpperCase()} · ${chapter.blendWeights.scrapbook}/${chapter.blendWeights.kinetic}/${chapter.blendWeights.cinema}`,
       textX,
       cursorY
     );
-  }
+    cursorY += height * 0.075;
 
-  // Bottom stat / watermark footer
-  if (chapter.statValue) {
+    ctx.fillStyle = chapter.inkColor;
+    ctx.font =
+      chapter.dominantMode === "kinetic"
+        ? `800 ${Math.round(baseScale * 0.062)}px system-ui, sans-serif`
+        : `600 ${Math.round(baseScale * 0.064)}px Georgia, serif`;
+    const titleLines = wrapTextLines(ctx, chapter.title, maxTextW, 3);
+    for (const line of titleLines) {
+      ctx.fillText(line, textX, cursorY);
+      cursorY += height * 0.076;
+    }
+
+    cursorY += height * 0.02;
+
+    const bodyCopy = chapter.quote ? `"${chapter.quote.text}"` : chapter.narrative;
     ctx.fillStyle =
       chapter.dominantMode === "scrapbook"
-        ? "rgba(30,27,24,0.55)"
-        : "rgba(255,255,255,0.5)";
-    ctx.font = `600 ${Math.round(width * 0.024)}px monospace`;
+        ? "rgba(30,27,24,0.82)"
+        : "rgba(244,241,234,0.84)";
+    ctx.font = `400 ${Math.round(baseScale * 0.028)}px system-ui, sans-serif`;
+    const bodyLines = wrapTextLines(ctx, bodyCopy, maxTextW, 4);
+    for (const line of bodyLines) {
+      ctx.fillText(line, textX, cursorY);
+      cursorY += height * 0.044;
+    }
+
+    if (chapter.quote) {
+      cursorY += 8;
+      ctx.fillStyle = chapter.accentColor;
+      ctx.font = `500 ${Math.round(baseScale * 0.021)}px monospace`;
+      ctx.fillText(
+        `— ${chapter.quote.author} · ${chapter.quote.platform.toUpperCase()}`,
+        textX,
+        cursorY
+      );
+    }
+
+    if (chapter.statValue) {
+      ctx.fillStyle =
+        chapter.dominantMode === "scrapbook"
+          ? "rgba(30,27,24,0.58)"
+          : "rgba(255,255,255,0.55)";
+      ctx.font = `600 ${Math.round(baseScale * 0.021)}px monospace`;
+      ctx.fillText(
+        `${chapter.statLabel?.toUpperCase()}: ${chapter.statValue}`,
+        textX,
+        height * 0.86
+      );
+    }
+
+    if (watermark) {
+      ctx.fillStyle =
+        chapter.dominantMode === "scrapbook"
+          ? "rgba(30,27,24,0.42)"
+          : "rgba(255,255,255,0.38)";
+      ctx.font = `500 ${Math.round(baseScale * 0.02)}px monospace`;
+      ctx.fillText(`AFTERGLOW '${String(year).slice(-2)}`, width - 190, height * 0.93);
+    }
+    ctx.restore();
+  } else {
+    // Portrait 9:16: Top 53% uncropped portrait media stage, bottom 37% narrative
+    drawStyledUncroppedMedia({
+      ctx,
+      chapter,
+      mediaEl,
+      boxX: width * 0.08,
+      boxY: height * 0.085 + (1 - enter) * 20,
+      boxW: width * 0.84,
+      boxH: height * 0.51,
+      localProgress,
+      enter,
+      baseScale,
+    });
+
+    const textX = width * 0.08;
+    const maxTextW = width * 0.84;
+    let cursorY = height * 0.66 + (1 - enter) * 20;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, enter * (1 - exit * 0.85)));
+
+    ctx.fillStyle = chapter.accentColor;
+    ctx.font = `600 ${Math.round(baseScale * 0.024)}px monospace`;
     ctx.fillText(
-      `${chapter.statLabel?.toUpperCase()}: ${chapter.statValue}`,
+      `${chapter.dominantMode.toUpperCase()} BLEND · ${chapter.blendWeights.scrapbook}/${chapter.blendWeights.kinetic}/${chapter.blendWeights.cinema}`,
       textX,
-      height * 0.93
+      cursorY
     );
-  }
+    cursorY += height * 0.045;
 
-  if (watermark) {
+    ctx.fillStyle = chapter.inkColor;
+    ctx.font =
+      chapter.dominantMode === "kinetic"
+        ? `800 ${Math.round(baseScale * 0.068)}px system-ui, sans-serif`
+        : `600 ${Math.round(baseScale * 0.066)}px Georgia, serif`;
+    const titleLines = wrapTextLines(ctx, chapter.title, maxTextW, 2);
+    for (const line of titleLines) {
+      ctx.fillText(line, textX, cursorY);
+      cursorY += height * 0.056;
+    }
+
+    cursorY += height * 0.012;
+
+    const bodyCopy = chapter.quote ? `"${chapter.quote.text}"` : chapter.narrative;
     ctx.fillStyle =
       chapter.dominantMode === "scrapbook"
-        ? "rgba(30,27,24,0.42)"
-        : "rgba(255,255,255,0.38)";
-    ctx.font = `500 ${Math.round(width * 0.022)}px monospace`;
-    ctx.fillText(`AFTERGLOW '${String(year).slice(-2)}`, width - 210, height * 0.96);
-  }
+        ? "rgba(30,27,24,0.8)"
+        : "rgba(244,241,234,0.82)";
+    ctx.font = `400 ${Math.round(baseScale * 0.032)}px system-ui, sans-serif`;
+    const bodyLines = wrapTextLines(ctx, bodyCopy, maxTextW, 3);
+    for (const line of bodyLines) {
+      ctx.fillText(line, textX, cursorY);
+      cursorY += height * 0.033;
+    }
 
-  ctx.restore();
+    if (chapter.quote) {
+      cursorY += 6;
+      ctx.fillStyle = chapter.accentColor;
+      ctx.font = `500 ${Math.round(baseScale * 0.025)}px monospace`;
+      ctx.fillText(
+        `— ${chapter.quote.author} · ${chapter.quote.platform.toUpperCase()} (${chapter.quote.dateLabel})`,
+        textX,
+        cursorY
+      );
+    }
+
+    if (chapter.statValue) {
+      ctx.fillStyle =
+        chapter.dominantMode === "scrapbook"
+          ? "rgba(30,27,24,0.55)"
+          : "rgba(255,255,255,0.5)";
+      ctx.font = `600 ${Math.round(baseScale * 0.024)}px monospace`;
+      ctx.fillText(
+        `${chapter.statLabel?.toUpperCase()}: ${chapter.statValue}`,
+        textX,
+        height * 0.93
+      );
+    }
+
+    if (watermark) {
+      ctx.fillStyle =
+        chapter.dominantMode === "scrapbook"
+          ? "rgba(30,27,24,0.42)"
+          : "rgba(255,255,255,0.38)";
+      ctx.font = `500 ${Math.round(baseScale * 0.022)}px monospace`;
+      ctx.fillText(`AFTERGLOW '${String(year).slice(-2)}`, width - 210, height * 0.96);
+    }
+    ctx.restore();
+  }
 
   // Exit transition fade/wipe
   if (exit > 0) {
@@ -509,18 +679,31 @@ export async function renderDownloadableReel(params: {
   analysis: YearAnalysis;
   mediaAssets: MediaAsset[];
   plan: TierPlan;
+  orientation: ReelOrientation;
   previewCanvas?: HTMLCanvasElement | null;
   onProgress?: (progressPct: number, label: string) => void;
 }): Promise<RenderedReelResult> {
-  const { analysis, mediaAssets, plan, previewCanvas, onProgress } = params;
-  const limits = TIER_LIMITS[plan];
-  const width = limits.exportResolution.width;
-  const height = limits.exportResolution.height;
+  const { analysis, mediaAssets, plan, orientation, previewCanvas, onProgress } = params;
 
-  onProgress?.(5, "Preloading clips, photos & color grades…");
+  const policy = getAllowedReelOrientations(mediaAssets);
+  if (orientation === "portrait" && !policy.portraitAllowed) {
+    throw new Error(
+      policy.blockReason ||
+        "Portrait video only allows portrait images. Choose Landscape (16:9) for mixed or landscape images."
+    );
+  }
+
+  const limits = TIER_LIMITS[plan];
+  const res =
+    orientation === "landscape"
+      ? limits.exportLandscapeResolution
+      : limits.exportResolution;
+  const width = res.width;
+  const height = res.height;
+
+  onProgress?.(5, "Preloading uncropped media & color grades…");
   const mediaMap = await loadMediaElements(mediaAssets);
 
-  // Start playing any video elements silently so drawImage pulls live frames
   mediaMap.forEach((el) => {
     if (el instanceof HTMLVideoElement) {
       el.currentTime = 0;
@@ -536,7 +719,6 @@ export async function renderDownloadableReel(params: {
     throw new Error("Could not initialize 2D canvas context for reel export.");
   }
 
-  // Keep total export crisp (~18–24 seconds) for smooth browser capture
   const chapters = analysis.chapters.map((ch) => ({
     ...ch,
     durationSec: Math.min(3.5, ch.durationSec),
@@ -567,7 +749,7 @@ export async function renderDownloadableReel(params: {
 
   const recorder = new MediaRecorder(combinedStream, {
     mimeType: chosen.mime,
-    videoBitsPerSecond: plan === "pro" ? 6_000_000 : 3_200_000,
+    videoBitsPerSecond: plan === "free" ? 3_500_000 : 6_500_000,
   });
 
   const chunks: BlobPart[] = [];
@@ -597,7 +779,6 @@ export async function renderDownloadableReel(params: {
         return;
       }
 
-      // Locate active chapter
       let acc = 0;
       let activeChapter = chapters[chapters.length - 1];
       let localProgress = 1;
@@ -615,6 +796,7 @@ export async function renderDownloadableReel(params: {
         ctx,
         width,
         height,
+        orientation,
         chapter: activeChapter,
         localProgress,
         frameSeed: frameCount++,
@@ -626,7 +808,7 @@ export async function renderDownloadableReel(params: {
       const pct = Math.min(96, Math.round(10 + (elapsedSec / totalDurationSec) * 86));
       onProgress?.(
         pct,
-        `Cutting ${activeChapter.eyebrow} (${activeChapter.dominantMode})…`
+        `Cutting ${activeChapter.eyebrow} (${orientation} · uncropped)…`
       );
 
       requestAnimationFrame(tick);
@@ -654,6 +836,7 @@ export async function renderDownloadableReel(params: {
     durationSec: totalDurationSec,
     width,
     height,
+    orientation,
   };
 }
 
@@ -694,29 +877,29 @@ export async function renderPosterPng(
     y += 40;
   }
 
-  // Color palette bar
   const swatchW = (width - 144) / Math.max(1, analysis.palette.length);
   analysis.palette.forEach((hex, idx) => {
     ctx.fillStyle = hex;
     ctx.fillRect(72 + idx * swatchW, 470, swatchW - 8, 56);
   });
 
-  // Media preview mosaic
+  // Uncropped media preview mosaic
   const mediaMap = await loadMediaElements(mediaAssets.slice(0, 3));
   const thumbs = mediaAssets.slice(0, 3);
   thumbs.forEach((asset, idx) => {
     const el = mediaMap.get(asset.id);
     const x = 72 + idx * 320;
     const ty = 568;
+    ctx.fillStyle = "#1A1C22";
+    ctx.fillRect(x, ty, 296, 380);
     if (el) {
-      drawCoverMedia(ctx, el, x, ty, 296, 380, 1.03);
+      drawContainMedia(ctx, el, x + 8, ty + 8, 280, 364, 1);
     } else {
       ctx.fillStyle = asset.dominantColor;
-      ctx.fillRect(x, ty, 296, 380);
+      ctx.fillRect(x + 8, ty + 8, 280, 364);
     }
   });
 
-  // Telemetry grid at bottom
   const rows = [
     ["MOOD BLEND", analysis.subheadline],
     ["MESSAGES ANALYZED", analysis.stats.totalMessages.toLocaleString()],

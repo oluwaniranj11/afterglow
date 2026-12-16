@@ -182,12 +182,12 @@ export function WebStoryPlayer({
                 className="absolute inset-y-16 right-0 z-10 w-1/4 cursor-e-resize"
               />
 
-              {/* Visual Media Window — Adapts to Scrapbook / Kinetic / Cinema */}
+              {/* Visual Media Window — Adapts to Scrapbook / Kinetic / Cinema (Zero Crop) */}
               <div className="relative mb-5">
                 {active.dominantMode === "scrapbook" && (
                   <div className="relative mx-auto w-[92%] -rotate-1 bg-white p-2.5 pb-6 shadow-xl">
                     <div className="mx-auto -mt-4 mb-2 h-3.5 w-16 bg-[#DAC6A5]/85" />
-                    <div className="relative aspect-[4/4.2] overflow-hidden bg-[#EAE1D3]">
+                    <div className="relative flex aspect-[4/4.2] items-center justify-center overflow-hidden bg-[#EAE1D3] p-1.5">
                       {primaryMedia ? (
                         primaryMedia.kind === "video" ? (
                           <video
@@ -196,16 +196,16 @@ export function WebStoryPlayer({
                             muted
                             loop
                             playsInline
-                            className="h-full w-full object-cover"
+                            className="max-h-full max-w-full object-contain"
                           />
                         ) : (
                           <motion.img
                             src={primaryMedia.url}
                             alt={primaryMedia.name}
-                            initial={{ scale: 1.08 }}
-                            animate={{ scale: 1 }}
-                            transition={{ duration: 4, ease: "easeOut" }}
-                            className="h-full w-full object-cover"
+                            initial={{ scale: 0.96, opacity: 0.85 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
+                            className="max-h-full max-w-full object-contain"
                           />
                         )
                       ) : (
@@ -229,7 +229,7 @@ export function WebStoryPlayer({
                       <span>{active.eyebrow}</span>
                       <span>CH.0{active.index + 1}</span>
                     </div>
-                    <div className="relative aspect-[4/3.8] overflow-hidden">
+                    <div className="relative flex aspect-[4/3.8] items-center justify-center overflow-hidden bg-[#101218] p-2">
                       {primaryMedia ? (
                         primaryMedia.kind === "video" ? (
                           <video
@@ -238,16 +238,16 @@ export function WebStoryPlayer({
                             muted
                             loop
                             playsInline
-                            className="h-full w-full object-cover"
+                            className="max-h-full max-w-full object-contain"
                           />
                         ) : (
                           <motion.img
                             src={primaryMedia.url}
                             alt={primaryMedia.name}
-                            initial={{ scale: 1 }}
-                            animate={{ scale: 1.09 }}
-                            transition={{ duration: 4, ease: "easeInOut" }}
-                            className="h-full w-full object-cover"
+                            initial={{ scale: 0.96, opacity: 0.85 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
+                            className="max-h-full max-w-full object-contain"
                           />
                         )
                       ) : (
@@ -275,7 +275,7 @@ export function WebStoryPlayer({
                       <span>24FPS // {active.eyebrow}</span>
                       <span>0{active.index + 1} / 06</span>
                     </div>
-                    <div className="relative aspect-[16/11] overflow-hidden border-y border-[#D4A359]/40">
+                    <div className="relative flex aspect-[4/3.6] items-center justify-center overflow-hidden border-y border-[#D4A359]/40 bg-black p-1.5">
                       {primaryMedia ? (
                         primaryMedia.kind === "video" ? (
                           <video
@@ -284,22 +284,21 @@ export function WebStoryPlayer({
                             muted
                             loop
                             playsInline
-                            className="h-full w-full object-cover"
+                            className="max-h-full max-w-full object-contain"
                           />
                         ) : (
                           <motion.img
                             src={primaryMedia.url}
                             alt={primaryMedia.name}
-                            initial={{ scale: 1.02 }}
-                            animate={{ scale: 1.1 }}
-                            transition={{ duration: 5, ease: "linear" }}
-                            className="h-full w-full object-cover"
+                            initial={{ scale: 0.96, opacity: 0.8 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+                            className="max-h-full max-w-full object-contain"
                           />
                         )
                       ) : (
                         <div className="h-full w-full bg-gradient-to-b from-[#1F2736] to-[#08090C]" />
                       )}
-                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" />
                     </div>
                   </div>
                 )}
@@ -454,7 +453,7 @@ export function WebStoryPlayer({
             className="mt-6 flex w-full items-center justify-center gap-2.5 rounded-full bg-[#E8FF47] px-6 py-3.5 text-sm font-bold text-[#0B0B0D] transition hover:brightness-95"
           >
             <Film className="h-4 w-4" />
-            Render &amp; Download 9:16 Video Reel
+            Render &amp; Download Video Reel
           </button>
         </div>
       </div>

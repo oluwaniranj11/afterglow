@@ -1,5 +1,12 @@
-import type { AestheticMode, MediaAsset } from "@/types/recap";
+import type { AestheticMode, MediaAsset, MediaOrientation } from "@/types/recap";
 import { sanitizeFilename } from "@/lib/security";
+
+function detectOrientation(width: number, height: number): MediaOrientation {
+  if (!width || !height) return "portrait";
+  if (width > height) return "landscape";
+  if (height > width) return "portrait";
+  return "square";
+}
 
 function rgbToHex(r: number, g: number, b: number): string {
   return (
@@ -89,6 +96,8 @@ export async function inspectImageFile(file: File): Promise<MediaAsset> {
   const url = URL.createObjectURL(file);
 
   const analysis = await new Promise<{
+    width: number;
+    height: number;
     dominantColor: string;
     palette: string[];
     moodTag: AestheticMode;
@@ -102,10 +111,17 @@ export async function inspectImageFile(file: File): Promise<MediaAsset> {
       if (ctx) {
         ctx.drawImage(img, 0, 0, 48, 48);
       }
-      resolve(sampleCanvasColors(canvas));
+      const colors = sampleCanvasColors(canvas);
+      resolve({
+        width: img.naturalWidth || 720,
+        height: img.naturalHeight || 960,
+        ...colors,
+      });
     };
     img.onerror = () => {
       resolve({
+        width: 720,
+        height: 960,
         dominantColor: "#C87D55",
         palette: ["#C87D55", "#1F2421", "#F2E9DF"],
         moodTag: "scrapbook",
@@ -120,6 +136,9 @@ export async function inspectImageFile(file: File): Promise<MediaAsset> {
     name: sanitizeFilename(file.name),
     mimeType: file.type || "image/jpeg",
     sizeBytes: file.size,
+    width: analysis.width,
+    height: analysis.height,
+    orientation: detectOrientation(analysis.width, analysis.height),
     url,
     thumbnailUrl: url,
     dominantColor: analysis.dominantColor,
@@ -134,6 +153,8 @@ export async function inspectVideoFile(file: File): Promise<MediaAsset> {
 
   const meta = await new Promise<{
     durationSec: number;
+    width: number;
+    height: number;
     thumbnailUrl?: string;
     dominantColor: string;
     palette: string[];
@@ -147,6 +168,8 @@ export async function inspectVideoFile(file: File): Promise<MediaAsset> {
     let settled = false;
     const finish = (
       durationSec: number,
+      width: number,
+      height: number,
       thumbnailUrl?: string,
       colors?: { dominantColor: string; palette: string[]; moodTag: AestheticMode }
     ) => {
@@ -154,6 +177,8 @@ export async function inspectVideoFile(file: File): Promise<MediaAsset> {
       settled = true;
       resolve({
         durationSec,
+        width,
+        height,
         thumbnailUrl,
         dominantColor: colors?.dominantColor ?? "#263238",
         palette: colors?.palette ?? ["#263238", "#E07A5F", "#F4F1DE"],
@@ -167,35 +192,45 @@ export async function inspectVideoFile(file: File): Promise<MediaAsset> {
       try {
         video.currentTime = seekTarget;
       } catch {
-        finish(dur);
+        finish(dur, video.videoWidth || 1280, video.videoHeight || 720);
       }
     };
 
     video.onseeked = () => {
       const dur = Number.isFinite(video.duration) ? video.duration : 10;
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
       try {
         const canvas = document.createElement("canvas");
         canvas.width = 240;
         canvas.height = Math.max(
           135,
-          Math.round((video.videoHeight / Math.max(1, video.videoWidth)) * 240)
+          Math.round((vh / Math.max(1, vw)) * 240)
         );
         const ctx = canvas.getContext("2d");
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           const thumb = canvas.toDataURL("image/jpeg", 0.72);
           const colors = sampleCanvasColors(canvas);
-          finish(dur, thumb, colors);
+          finish(dur, vw, vh, thumb, colors);
           return;
         }
       } catch {
         // Fallback if canvas capture fails
       }
-      finish(dur);
+      finish(dur, vw, vh);
     };
 
-    video.onerror = () => finish(0);
-    setTimeout(() => finish(Number.isFinite(video.duration) ? video.duration : 0), 4000);
+    video.onerror = () => finish(0, 1280, 720);
+    setTimeout(
+      () =>
+        finish(
+          Number.isFinite(video.duration) ? video.duration : 0,
+          video.videoWidth || 1280,
+          video.videoHeight || 720
+        ),
+      4000
+    );
     video.src = url;
   });
 
@@ -205,6 +240,9 @@ export async function inspectVideoFile(file: File): Promise<MediaAsset> {
     name: sanitizeFilename(file.name),
     mimeType: file.type || "video/mp4",
     sizeBytes: file.size,
+    width: meta.width,
+    height: meta.height,
+    orientation: detectOrientation(meta.width, meta.height),
     durationSec: meta.durationSec,
     url,
     thumbnailUrl: meta.thumbnailUrl,

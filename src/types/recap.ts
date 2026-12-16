@@ -4,6 +4,10 @@ export type ChatPlatform = "whatsapp" | "instagram" | "facebook" | "messages";
 
 export type AestheticMode = "scrapbook" | "kinetic" | "cinema";
 
+export type MediaOrientation = "portrait" | "landscape" | "square";
+
+export type ReelOrientation = "portrait" | "landscape";
+
 export interface MoodBlend {
   scrapbook: number;
   kinetic: number;
@@ -20,6 +24,7 @@ export interface TierLimits {
   maxTotalItems: number;
   maxZipEntries: number;
   exportResolution: { width: number; height: number; label: string };
+  exportLandscapeResolution: { width: number; height: number; label: string };
   watermark: boolean;
 }
 
@@ -33,7 +38,8 @@ export const TIER_LIMITS: Record<TierPlan, TierLimits> = {
     maxImageBytes: 15 * 1024 * 1024, // 15 MB max
     maxTotalItems: 40,
     maxZipEntries: 400,
-    exportResolution: { width: 720, height: 1280, label: "720p HD Reel" },
+    exportResolution: { width: 720, height: 1280, label: "720p Portrait (9:16)" },
+    exportLandscapeResolution: { width: 1280, height: 720, label: "720p Landscape (16:9)" },
     watermark: true,
   },
   pro: {
@@ -45,7 +51,8 @@ export const TIER_LIMITS: Record<TierPlan, TierLimits> = {
     maxImageBytes: 50 * 1024 * 1024, // 50 MB max
     maxTotalItems: 250,
     maxZipEntries: 2500,
-    exportResolution: { width: 1080, height: 1920, label: "1080p Cinema Reel" },
+    exportResolution: { width: 1080, height: 1920, label: "1080p Portrait (9:16)" },
+    exportLandscapeResolution: { width: 1920, height: 1080, label: "1080p Landscape (16:9)" },
     watermark: false,
   },
   admin: {
@@ -57,7 +64,8 @@ export const TIER_LIMITS: Record<TierPlan, TierLimits> = {
     maxImageBytes: Number.POSITIVE_INFINITY,
     maxTotalItems: Number.POSITIVE_INFINITY,
     maxZipEntries: 10_000,
-    exportResolution: { width: 1080, height: 1920, label: "1080p Master Reel" },
+    exportResolution: { width: 1080, height: 1920, label: "1080p Portrait Master" },
+    exportLandscapeResolution: { width: 1920, height: 1080, label: "1080p Landscape Master" },
     watermark: false,
   },
 };
@@ -90,6 +98,9 @@ export interface MediaAsset {
   name: string;
   mimeType: string;
   sizeBytes: number;
+  width: number;
+  height: number;
+  orientation: MediaOrientation;
   durationSec?: number;
   url: string;
   thumbnailUrl?: string;
