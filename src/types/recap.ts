@@ -118,17 +118,25 @@ export interface ChapterQuote {
   author: string;
   platform: ChatPlatform;
   dateLabel: string;
+  timeLabel?: string;
+}
+
+export interface ConversationLine {
+  sender: string;
+  text: string;
+  timeLabel: string;
 }
 
 export interface ChapterSlide {
   id: string;
   index: number;
   eyebrow: string;
+  dateLabel?: string;
   title: string;
   narrative: string;
-  statLabel?: string;
-  statValue?: string;
+  highlights?: string[];
   quote?: ChapterQuote;
+  exchanges?: ConversationLine[];
   dominantMode: AestheticMode;
   blendWeights: MoodBlend;
   accentColor: string;

@@ -3,6 +3,7 @@ import type {
   AestheticMode,
   ChapterQuote,
   ChapterSlide,
+  ConversationLine,
   MediaAsset,
   MoodBlend,
   ParsedMessage,
@@ -19,8 +20,14 @@ const STOPWORDS = new Set([
   "after", "use", "two", "how", "our", "work", "first", "well", "way",
   "even", "new", "want", "because", "any", "these", "give", "day", "most",
   "are", "was", "were", "been", "being", "has", "had", "did", "does", "dont",
-  "don't", "i'm", "it's", "that's", "yeah", "okay", "lol", "haha", "bro",
-  "hey", "yes", "really", "very", "much", "more", "here", "still", "got",
+  "don't", "i'm", "it's", "that's", "yeah", "okay", "lol", "haha", "lmao",
+  "bro", "hey", "yes", "really", "very", "much", "more", "here", "still", "got",
+  "shey", "abi", "sha", "dey", "wetin", "wahala", "omo", "nah", "hmm", "ohh",
+  // Export & system noise that must never appear in stories
+  "file", "attached", "omitted", "image", "video", "audio", "sticker", "media",
+  "call", "missed", "voice", "deleted", "message", "messages", "null", "edited",
+  "forwarded", "img", "vid", "ptt", "stk", "jpg", "jpeg", "png", "mp4", "opus",
+  "webp", "http", "https", "www", "com", "gif", "document", "contact", "waiting",
 ]);
 
 const MODE_PALETTES: Record<
@@ -68,26 +75,126 @@ function formatHourLabel(hour: number): string {
   return `${hr12}:00 ${suffix}`;
 }
 
+function formatTimeOfDay(ts: number): string {
+  const d = new Date(ts);
+  const h = d.getHours();
+  if (h >= 5 && h < 12) return "Morning";
+  if (h >= 12 && h < 17) return "Afternoon";
+  if (h >= 17 && h < 21) return "Evening";
+  return "Late Night";
+}
+
+function formatDateBadge(ts: number): string {
+  return new Date(ts).toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+  });
+}
+
+function formatClock(ts: number): string {
+  return new Date(ts).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function isMeaningfulHumanMessage(m: ParsedMessage): boolean {
+  const clean = m.text.trim();
+  if (clean.length < 12) return false;
+  if (/^https?:\/\//i.test(clean)) return false;
+  if (/\b(file attached|media omitted|missed voice call|missed video call)\b/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+interface ConversationCluster {
+  messages: ParsedMessage[];
+  startTs: number;
+  endTs: number;
+  warmthScore: number;
+  energyScore: number;
+  depthScore: number;
+  isLateNight: boolean;
+  dateLabel: string;
+  timeOfDayLabel: string;
+}
+
+function clusterConversations(messages: ParsedMessage[]): ConversationCluster[] {
+  const meaningful = messages.filter(isMeaningfulHumanMessage);
+  if (meaningful.length === 0) return [];
+
+  const clusters: ConversationCluster[] = [];
+  let current: ParsedMessage[] = [meaningful[0]];
+
+  const flush = (batch: ParsedMessage[]) => {
+    if (batch.length === 0) return;
+    const startTs = batch[0].timestamp;
+    const endTs = batch[batch.length - 1].timestamp;
+    const uniqueSpeakers = new Set(batch.map((b) => b.sender)).size;
+    const lengthBonus = Math.min(2.5, batch.length * 0.28) + (uniqueSpeakers > 1 ? 0.6 : 0);
+
+    const warmth = batch.reduce((a, b) => a + b.sentiment.warmth, 0) / batch.length + lengthBonus * 0.35;
+    const energy = batch.reduce((a, b) => a + b.sentiment.energy, 0) / batch.length + lengthBonus * 0.35;
+    const depth = batch.reduce((a, b) => a + b.sentiment.depth, 0) / batch.length + lengthBonus * 0.4;
+    const hour = new Date(startTs).getHours();
+
+    clusters.push({
+      messages: batch,
+      startTs,
+      endTs,
+      warmthScore: warmth,
+      energyScore: energy,
+      depthScore: depth,
+      isLateNight: hour >= 22 || hour <= 4,
+      dateLabel: formatDateBadge(startTs),
+      timeOfDayLabel: formatTimeOfDay(startTs),
+    });
+  };
+
+  for (let i = 1; i < meaningful.length; i++) {
+    const prev = meaningful[i - 1];
+    const curr = meaningful[i];
+    // Same conversation if within 45 minutes
+    if (curr.timestamp - prev.timestamp <= 45 * 60_000 && current.length < 18) {
+      current.push(curr);
+    } else {
+      flush(current);
+      current = [curr];
+    }
+  }
+  flush(current);
+  return clusters;
+}
+
+function extractExchangeLines(cluster: ConversationCluster | undefined): ConversationLine[] {
+  if (!cluster) return [];
+  const candidates = cluster.messages.filter((m) => m.text.length >= 10 && m.text.length <= 180);
+  const picked = (candidates.length >= 2 ? candidates : cluster.messages).slice(0, 3);
+  return picked.map((m) => ({
+    sender: m.sender,
+    text: m.text,
+    timeLabel: formatClock(m.timestamp),
+  }));
+}
+
 function pickBestQuote(
   pool: ParsedMessage[],
   preference: "warmth" | "energy" | "depth"
 ): ChapterQuote | undefined {
-  if (pool.length === 0) return undefined;
   const candidates = pool
-    .filter((m) => m.text.length >= 18 && m.text.length <= 220 && !/^http/i.test(m.text))
+    .filter((m) => isMeaningfulHumanMessage(m) && m.text.length <= 210)
     .sort((a, b) => b.sentiment[preference] - a.sentiment[preference]);
 
-  const top = candidates[0] || pool[0];
+  const top = candidates[0];
   if (!top) return undefined;
 
   return {
     text: top.text,
     author: top.sender,
     platform: top.platform,
-    dateLabel: new Date(top.timestamp).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-    }),
+    dateLabel: formatDateBadge(top.timestamp),
+    timeLabel: formatClock(top.timestamp),
   };
 }
 
@@ -119,7 +226,6 @@ export function analyzeYearData(params: {
   const { messages, media, year = 2026 } = params;
   const cleanNote = sanitizeText(params.userNote || "", 400);
 
-  // Aggregate message telemetry
   const monthCounts = new Array<number>(12).fill(0);
   const hourCounts = new Array<number>(24).fill(0);
   const senderCounts = new Map<string, number>();
@@ -143,10 +249,12 @@ export function analyzeYearData(params: {
     totalEnergy += m.sentiment.energy;
     totalDepth += m.sentiment.depth;
 
-    const words = m.text.toLowerCase().match(/[a-z]{3,}/g) || [];
-    for (const w of words) {
-      if (!STOPWORDS.has(w)) {
-        wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+    if (isMeaningfulHumanMessage(m)) {
+      const words = m.text.toLowerCase().match(/[a-z]{4,}/g) || [];
+      for (const w of words) {
+        if (!STOPWORDS.has(w)) {
+          wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+        }
       }
     }
 
@@ -156,7 +264,6 @@ export function analyzeYearData(params: {
     }
   }
 
-  // Factor media color moods into overall blend
   for (const asset of media) {
     if (asset.moodTag === "scrapbook") totalWarmth += 0.9;
     if (asset.moodTag === "kinetic") totalEnergy += 0.9;
@@ -165,14 +272,13 @@ export function analyzeYearData(params: {
 
   if (cleanNote) {
     const noteLower = cleanNote.toLowerCase();
-    if (/calm|peace|family|home|memory|warm/.test(noteLower)) totalWarmth += 1.5;
+    if (/calm|peace|family|home|memory|warm|love/.test(noteLower)) totalWarmth += 1.5;
     if (/fast|launch|travel|party|win|crazy|big/.test(noteLower)) totalEnergy += 1.5;
     if (/night|change|deep|film|quiet|reflect/.test(noteLower)) totalDepth += 1.5;
   }
 
-  // Ensure non-zero baseline if only media or only text was supplied
   if (totalWarmth + totalEnergy + totalDepth < 0.5) {
-    totalWarmth = 1.2;
+    totalWarmth = 1.3;
     totalEnergy = 1.0;
     totalDepth = 1.1;
   }
@@ -214,32 +320,52 @@ export function analyzeYearData(params: {
   const activeDays = new Set(dayKeys).size || Math.max(media.length * 3, 12);
   const longestStreakDays = computeLongestStreak(dayKeys) || Math.min(activeDays, 9);
 
-  // Archetype synthesis
+  // Mine standout conversation clusters across the year
+  const clusters = clusterConversations(messages);
+  const warmestCluster = [...clusters].sort((a, b) => b.warmthScore - a.warmthScore)[0];
+  const liveliestCluster = [...clusters]
+    .filter((c) => c !== warmestCluster)
+    .sort((a, b) => b.energyScore - a.energyScore)[0] || warmestCluster;
+  const lateNightCluster =
+    [...clusters]
+      .filter((c) => c.isLateNight && c !== warmestCluster && c !== liveliestCluster)
+      .sort((a, b) => b.depthScore - a.depthScore)[0] ||
+    [...clusters].sort((a, b) => b.depthScore - a.depthScore)[0];
+
+  const topTopicWords = topWords.slice(0, 3).map((w) => w.word);
+  const topicPhrase =
+    topTopicWords.length >= 2
+      ? `${topTopicWords[0]} and ${topTopicWords[1]}`
+      : topTopicWords[0] || "the moments that mattered";
+
+  const mainVoices =
+    topSenders.length >= 2
+      ? `${topSenders[0].name} and ${topSenders[1].name}`
+      : topSenders[0]?.name || "your closest circle";
+
   let archetype = "The Golden-Hour Chronicler";
-  let archetypeSummary =
-    "Your year moved with warm intimacy—anchored in shared moments, tactile keepsakes, and unhurried conversations.";
+  let archetypeSummary = `Your ${year} unfolded in unhurried warmth—held together by ${mainVoices}, everyday check-ins around ${peakHourLabel}, and conversations that turned ordinary days into keepsakes.`;
   let headline = `${year}: Kept in Warm Light`;
+  let humanSubheadline = `Tender conversations, sunlit memories, and late-night honesty`;
 
   if (dominantMood === "kinetic") {
-    archetype = "The Kinetic Architect";
-    archetypeSummary =
-      "High-velocity milestones, sharp pivots, and electric energy defined your year. You didn't just watch months pass—you drove them.";
-    headline = `${year}: In Full Motion`;
+    archetype = "The Momentum Keeper";
+    archetypeSummary = `Your ${year} moved with unmistakable energy—peaking in ${peakMonth}, sparked by plans around ${topicPhrase}, and carried forward by ${mainVoices}.`;
+    headline = `${year}: Days in Full Motion`;
+    humanSubheadline = `Unfiltered laughter, spontaneous plans, and unforgettable milestones`;
   } else if (dominantMood === "cinema") {
-    archetype = "The Midnight Auteur";
-    archetypeSummary =
-      "Your most defining moments unfolded after dark—reflective conversations, quiet breakthroughs, and frames with real weight.";
+    archetype = "The Midnight Storyteller";
+    archetypeSummary = `Your defining moments in ${year} arrived after dark—honest exchanges around ${peakHourLabel}, quiet turning points, and frames that still linger.`;
     headline = `${year}: After Hours`;
+    humanSubheadline = `Quiet breakthroughs, after-midnight truths, and moments worth keeping`;
   }
 
-  // Slice messages into chapters to compute per-chapter adaptive moods
-  const totalMsgs = messages.length;
-  const earlyPool = messages.slice(0, Math.max(1, Math.floor(totalMsgs * 0.35)));
+  const earlyPool = messages.slice(0, Math.max(1, Math.floor(messages.length * 0.35)));
   const midPool = messages.slice(
-    Math.floor(totalMsgs * 0.35),
-    Math.max(2, Math.floor(totalMsgs * 0.72))
+    Math.floor(messages.length * 0.35),
+    Math.max(2, Math.floor(messages.length * 0.72))
   );
-  const latePool = messages.slice(Math.floor(totalMsgs * 0.72));
+  const latePool = messages.slice(Math.floor(messages.length * 0.72));
 
   const sliceBlend = (pool: ParsedMessage[], fallback: AestheticMode): MoodBlend => {
     if (pool.length === 0) {
@@ -267,13 +393,13 @@ export function analyzeYearData(params: {
 
   const ch1Mode = dominantMood;
   const ch2Blend = sliceBlend(earlyPool, "scrapbook");
-  const ch2Mode = dominantFromBlend(ch2Blend);
-  const ch3Mode: AestheticMode = messages.length > 15 || media.length > 4 ? "kinetic" : dominantMood;
-  const ch4Blend = sliceBlend(midPool, "kinetic");
+  const ch2Mode: AestheticMode = "scrapbook";
+  const ch3Mode: AestheticMode = "kinetic";
+  const ch4Blend = sliceBlend(midPool, "scrapbook");
   const ch4Mode = dominantFromBlend(ch4Blend);
   const ch5Blend = sliceBlend(latePool, "cinema");
-  const ch5Mode = "cinema"; // Late-night / inner-monologue chapter gets atmospheric Cinema treatment
-  const ch6Mode: AestheticMode = overallBlend.scrapbook >= 30 ? "scrapbook" : dominantMood;
+  const ch5Mode: AestheticMode = "cinema";
+  const ch6Mode: AestheticMode = overallBlend.scrapbook >= 25 ? "scrapbook" : dominantMood;
 
   const paletteSet = Array.from(
     new Set(
@@ -285,21 +411,21 @@ export function analyzeYearData(params: {
     )
   ).slice(0, 5);
 
-  const topWordLabel = topWords[0]?.word
-    ? `"${topWords[0].word}"`
-    : "presence";
-
   const chapters: ChapterSlide[] = [
     {
       id: "ch-1-opening",
       index: 0,
-      eyebrow: `PROLOGUE · ${year}`,
+      eyebrow: `${year} · THE STORY SO FAR`,
+      dateLabel: `${peakMonth} Peak`,
       title: headline,
       narrative:
         cleanNote ||
-        `Built from ${messages.length.toLocaleString()} messages and ${media.length} captured frames across ${platforms.size || 1} source${platforms.size === 1 ? "" : "s"}.`,
-      statLabel: "Mood Signature",
-      statValue: `${overallBlend.scrapbook}% Scrapbook · ${overallBlend.kinetic}% Kinetic · ${overallBlend.cinema}% Cinema`,
+        `Across ${activeDays} unforgettable days, ${mainVoices} traded stories that started as ordinary messages and grew into the soundtrack of ${year}.`,
+      highlights: [
+        `Peak season: ${peakMonth}`,
+        `Favorite hour: ${peakHourLabel}`,
+        topWords[0] ? `Recurring thread: "${topWords[0].word}"` : `${media.length} captured frames`,
+      ],
       dominantMode: ch1Mode,
       blendWeights: overallBlend,
       accentColor: MODE_PALETTES[ch1Mode].accent,
@@ -307,20 +433,25 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch1Mode].ink,
       mediaIds: pickMedia(0, 1),
       transitionEffect: MODE_PALETTES[ch1Mode].transition,
-      durationSec: 4.0,
+      durationSec: 4.4,
     },
     {
-      id: "ch-2-origins",
+      id: "ch-2-warm-moment",
       index: 1,
-      eyebrow: "ACT I · THE OPENING CHAPTER",
-      title: ch2Mode === "scrapbook" ? "Small Moments That Anchored You" : "Setting the Pace Early",
-      narrative:
-        earlyPool.length > 0
-          ? `Your earliest threads carried a distinct tone—led by ${topSenders[0]?.name || "your circle"} and a recurring pull toward ${topWordLabel}.`
-          : "Even in quiet frames, the opening months set the visual palette for everything that followed.",
-      quote: pickBestQuote(earlyPool, "warmth"),
-      statLabel: "Active Days Logged",
-      statValue: `${activeDays} days`,
+      eyebrow: warmestCluster
+        ? `${warmestCluster.dateLabel.toUpperCase()} · ${warmestCluster.timeOfDayLabel.toUpperCase()}`
+        : `SPRING KEEPSAKE · ${year}`,
+      dateLabel: warmestCluster?.dateLabel,
+      title: "The Conversation That Felt Like Home",
+      narrative: warmestCluster
+        ? `On ${warmestCluster.dateLabel} (${warmestCluster.timeOfDayLabel.toLowerCase()}), the conversation slowed down into genuine warmth—small check-ins that made the whole month softer.`
+        : `Even the quietest afternoons carried a thread of gratitude, shared jokes, and unhurried presence.`,
+      quote: pickBestQuote(warmestCluster?.messages || earlyPool, "warmth"),
+      exchanges: extractExchangeLines(warmestCluster),
+      highlights: [
+        `${warmestCluster?.messages.length || 6} messages in this moment`,
+        `Tone: Warm & unhurried`,
+      ],
       dominantMode: ch2Mode,
       blendWeights: ch2Blend,
       accentColor: MODE_PALETTES[ch2Mode].accent,
@@ -328,16 +459,25 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch2Mode].ink,
       mediaIds: pickMedia(1, 2),
       transitionEffect: MODE_PALETTES[ch2Mode].transition,
-      durationSec: 4.5,
+      durationSec: 5.0,
     },
     {
-      id: "ch-3-telemetry",
+      id: "ch-3-peak-energy",
       index: 2,
-      eyebrow: "ACT II · PEAK VELOCITY",
-      title: `${peakMonth} Hit Different`,
-      narrative: `Your rhythm spiked in ${peakMonth}, peaking around ${peakHourLabel} with a ${longestStreakDays}-day unbroken momentum streak.`,
-      statLabel: "Peak Hour & Streak",
-      statValue: `${peakHourLabel} · ${longestStreakDays}d streak`,
+      eyebrow: liveliestCluster
+        ? `${liveliestCluster.dateLabel.toUpperCase()} · FULL ENERGY`
+        : `${peakMonth.toUpperCase()} · PEAK SEASON`,
+      dateLabel: liveliestCluster?.dateLabel || peakMonth,
+      title: `When ${peakMonth} Lit Everything Up`,
+      narrative: liveliestCluster
+        ? `Around ${liveliestCluster.dateLabel}, nobody held back—fast replies, excitement, and the kind of momentum you could feel through the screen.`
+        : `${peakMonth} became the liveliest stretch of your ${year}, peaking right around ${peakHourLabel}.`,
+      quote: pickBestQuote(liveliestCluster?.messages || midPool, "energy"),
+      exchanges: extractExchangeLines(liveliestCluster),
+      highlights: [
+        `${longestStreakDays}-day nonstop streak`,
+        `Most active in ${peakMonth}`,
+      ],
       dominantMode: ch3Mode,
       blendWeights: { scrapbook: 15, kinetic: 68, cinema: 17 },
       accentColor: MODE_PALETTES[ch3Mode].accent,
@@ -345,20 +485,26 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch3Mode].ink,
       mediaIds: pickMedia(2, 1),
       transitionEffect: MODE_PALETTES[ch3Mode].transition,
-      durationSec: 4.0,
+      durationSec: 4.8,
     },
     {
-      id: "ch-4-crest",
+      id: "ch-4-recurring-threads",
       index: 3,
-      eyebrow: "ACT III · HIGH FREQUENCY",
-      title: "The Energy You Refused to Mute",
+      eyebrow: `ALL YEAR · WHAT YOU KEPT COMING BACK TO`,
+      dateLabel: `${year} Highlights`,
+      title: topWords[0]
+        ? `Always Talking About ${topWords[0].word.charAt(0).toUpperCase() + topWords[0].word.slice(1)}`
+        : "The Running Threads Between You",
       narrative:
-        topEmojis.length > 0
-          ? `Mid-year conversations surged around ${topWords.slice(0, 3).map((w) => w.word).join(", ") || "motion"}, punctuated by ${topEmojis.slice(0, 3).map((e) => e.emoji).join(" ")}.`
-          : "Every cut in this stretch carries higher saturation, louder contrast, and forward momentum.",
+        topTopicWords.length > 0
+          ? `Whenever the chat came alive, it circled back to ${topicPhrase}${
+              topEmojis.length > 0
+                ? `—punctuated by ${topEmojis.slice(0, 3).map((e) => e.emoji).join(" ")}`
+                : ""
+            }.`
+          : `Some stories aren't one single day—they're the inside jokes and steady check-ins that threaded through every month.`,
       quote: pickBestQuote(midPool.length ? midPool : messages, "energy"),
-      statLabel: "Most Repeated Signal",
-      statValue: topWords[0] ? `${topWords[0].word} (${topWords[0].count}×)` : `${media.length} frames`,
+      highlights: topWords.slice(0, 3).map((w) => `"${w.word}" came up ${w.count}×`),
       dominantMode: ch4Mode,
       blendWeights: ch4Blend,
       accentColor: MODE_PALETTES[ch4Mode].accent,
@@ -366,18 +512,25 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch4Mode].ink,
       mediaIds: pickMedia(3, 2),
       transitionEffect: MODE_PALETTES[ch4Mode].transition,
-      durationSec: 4.5,
+      durationSec: 4.6,
     },
     {
-      id: "ch-5-cinema",
+      id: "ch-5-after-hours",
       index: 4,
-      eyebrow: "ACT IV · AFTER HOURS",
-      title: "The Quiet Turning Point",
-      narrative:
-        "When the noise dropped, your tone shifted—longer thoughts, deeper honesty, and frames that linger long after the cut.",
-      quote: pickBestQuote(latePool.length ? latePool : messages, "depth"),
-      statLabel: "Inner Voice",
-      statValue: topSenders[1] ? `With ${topSenders[1].name}` : "Late-night clarity",
+      eyebrow: lateNightCluster
+        ? `${lateNightCluster.dateLabel.toUpperCase()} · ${formatClock(lateNightCluster.startTs)}`
+        : `AFTER MIDNIGHT · ${peakHourLabel}`,
+      dateLabel: lateNightCluster?.dateLabel || "Late Night",
+      title: "The Honest Hours After Midnight",
+      narrative: lateNightCluster
+        ? `Late on ${lateNightCluster.dateLabel}, the small talk faded. What stayed were longer thoughts, real honesty, and the kind of exchange you don't forget.`
+        : `Once the day quieted down around ${peakHourLabel}, the conversations gained real weight and clarity.`,
+      quote: pickBestQuote(lateNightCluster?.messages || latePool, "depth"),
+      exchanges: extractExchangeLines(lateNightCluster),
+      highlights: [
+        `Peak quiet hour: ${peakHourLabel}`,
+        `Tone: Honest & reflective`,
+      ],
       dominantMode: ch5Mode,
       blendWeights: ch5Blend,
       accentColor: MODE_PALETTES[ch5Mode].accent,
@@ -385,16 +538,19 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch5Mode].ink,
       mediaIds: pickMedia(4, 1),
       transitionEffect: MODE_PALETTES[ch5Mode].transition,
-      durationSec: 4.8,
+      durationSec: 5.0,
     },
     {
       id: "ch-6-closing",
       index: 5,
-      eyebrow: `EPILOGUE · ${year} ARCHETYPE`,
+      eyebrow: `EPILOGUE · UNTIL NEXT DECEMBER`,
+      dateLabel: `December ${year}`,
       title: archetype,
       narrative: archetypeSummary,
-      statLabel: "Year Archive",
-      statValue: `${messages.length.toLocaleString()} msgs · ${media.length} clips & frames`,
+      highlights: [
+        `${mainVoices}`,
+        `${activeDays} days woven into ${year}`,
+      ],
       dominantMode: ch6Mode,
       blendWeights: overallBlend,
       accentColor: MODE_PALETTES[ch6Mode].accent,
@@ -402,7 +558,7 @@ export function analyzeYearData(params: {
       inkColor: MODE_PALETTES[ch6Mode].ink,
       mediaIds: pickMedia(0, 2),
       transitionEffect: MODE_PALETTES[ch6Mode].transition,
-      durationSec: 4.5,
+      durationSec: 4.8,
     },
   ];
 
@@ -410,7 +566,7 @@ export function analyzeYearData(params: {
     id: `analysis-${Date.now()}`,
     year,
     headline,
-    subheadline: `${overallBlend.scrapbook}% Scrapbook · ${overallBlend.kinetic}% Kinetic · ${overallBlend.cinema}% Cinema`,
+    subheadline: humanSubheadline,
     archetype,
     archetypeSummary,
     overallBlend,

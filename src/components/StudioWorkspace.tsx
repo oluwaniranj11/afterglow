@@ -20,6 +20,12 @@ import {
   Video,
 } from "lucide-react";
 import { WebStoryPlayer } from "@/components/WebStoryPlayer";
+import {
+  STUDIO_SOUNDTRACKS,
+  getTrackById,
+  pickDefaultTrackForMood,
+  type StudioTrackId,
+} from "@/lib/audio/musicCatalog";
 import { inspectImageFile, inspectVideoFile } from "@/lib/analysis/mediaInspector";
 import { analyzeYearData } from "@/lib/analysis/recapAnalyzer";
 import { parseChatInput } from "@/lib/parsers/chatParser";
@@ -95,6 +101,9 @@ export function StudioWorkspace({
   const [reelProgress, setReelProgress] = useState(0);
   const [reelStatus, setReelStatus] = useState("");
   const [reelOrientation, setReelOrientation] = useState<ReelOrientation>("landscape");
+  const [selectedTrackId, setSelectedTrackId] = useState<StudioTrackId>("best-part-soul");
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
+  const [customAudioName, setCustomAudioName] = useState<string | null>(null);
   const [renderedReel, setRenderedReel] = useState<RenderedReelResult | null>(null);
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
 
@@ -166,6 +175,7 @@ export function StudioWorkspace({
       }
 
       setAnalysis(result);
+      setSelectedTrackId(pickDefaultTrackForMood(result.dominantMood));
       setActiveTab("story");
       setIsDeveloping(false);
     },
@@ -389,6 +399,21 @@ export function StudioWorkspace({
     });
   };
 
+  const handleUploadCustomAudio = (file: File) => {
+    if (customAudioUrl) URL.revokeObjectURL(customAudioUrl);
+    const url = URL.createObjectURL(file);
+    setCustomAudioUrl(url);
+    setCustomAudioName(file.name);
+    setRenderedReel(null);
+  };
+
+  const handleClearCustomAudio = () => {
+    if (customAudioUrl) URL.revokeObjectURL(customAudioUrl);
+    setCustomAudioUrl(null);
+    setCustomAudioName(null);
+    setRenderedReel(null);
+  };
+
   const handleRenderReel = async () => {
     if (!analysis) return;
     const effectiveOrientation: ReelOrientation =
@@ -406,6 +431,8 @@ export function StudioWorkspace({
         mediaAssets,
         plan,
         orientation: effectiveOrientation,
+        trackId: selectedTrackId,
+        customAudioUrl,
         previewCanvas: reelCanvasRef.current,
         onProgress: (pct, label) => {
           setReelProgress(pct);
@@ -795,45 +822,28 @@ export function StudioWorkspace({
             transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
             className="mt-14 space-y-8 border-t border-white/10 pt-12"
           >
-            {/* Mood Blend Summary Banner */}
+            {/* Human Story Overview Banner (Zero system percentages) */}
             <div className="flex flex-col justify-between gap-6 rounded-3xl border border-white/12 bg-[#131419] p-6 md:flex-row md:items-center">
-              <div>
+              <div className="max-w-2xl">
                 <div className="flex items-center gap-2 font-mono-telemetry text-[11px] uppercase tracking-widest text-[#E8FF47]">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Analysis Complete · {analysis.archetype}
+                  {analysis.archetype}
                 </div>
                 <h3 className="mt-1 font-serif-editorial text-3xl sm:text-4xl">
                   {analysis.headline}
                 </h3>
-                <p className="mt-1 text-xs text-[#9B978E]">{analysis.archetypeSummary}</p>
+                <p className="mt-1.5 text-sm text-[#D4A359]">{analysis.subheadline}</p>
+                <p className="mt-2 text-xs leading-relaxed text-[#9B978E]">
+                  {analysis.archetypeSummary}
+                </p>
               </div>
 
-              {/* Blend Bar */}
-              <div className="w-full max-w-xs space-y-2">
-                <div className="flex justify-between font-mono-telemetry text-[10px] uppercase">
-                  <span className="text-[#C86D4A]">
-                    Scrapbook {analysis.overallBlend.scrapbook}%
-                  </span>
-                  <span className="text-[#E8FF47]">
-                    Kinetic {analysis.overallBlend.kinetic}%
-                  </span>
-                  <span className="text-[#D4A359]">
-                    Cinema {analysis.overallBlend.cinema}%
-                  </span>
+              <div className="shrink-0 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-right">
+                <div className="font-mono-telemetry text-[10px] uppercase tracking-wider text-[#9B978E]">
+                  Matched Soundtrack
                 </div>
-                <div className="flex h-2.5 overflow-hidden rounded-full bg-white/10">
-                  <div
-                    style={{ width: `${analysis.overallBlend.scrapbook}%` }}
-                    className="bg-[#C86D4A]"
-                  />
-                  <div
-                    style={{ width: `${analysis.overallBlend.kinetic}%` }}
-                    className="bg-[#E8FF47]"
-                  />
-                  <div
-                    style={{ width: `${analysis.overallBlend.cinema}%` }}
-                    className="bg-[#D4A359]"
-                  />
+                <div className="mt-1 text-xs font-semibold text-[#F2EFE9]">
+                  {customAudioName || getTrackById(selectedTrackId).title}
                 </div>
               </div>
             </div>
@@ -883,6 +893,15 @@ export function StudioWorkspace({
               <WebStoryPlayer
                 analysis={analysis}
                 mediaAssets={mediaAssets}
+                selectedTrackId={selectedTrackId}
+                onSelectTrack={(id) => {
+                  setSelectedTrackId(id);
+                  setRenderedReel(null);
+                }}
+                customAudioUrl={customAudioUrl}
+                customAudioName={customAudioName}
+                onUploadCustomAudio={handleUploadCustomAudio}
+                onClearCustomAudio={handleClearCustomAudio}
                 onOverrideChapterMode={handleOverrideChapterMode}
                 onJumpToExport={() => setActiveTab("reel")}
               />
@@ -1002,6 +1021,52 @@ export function StudioWorkspace({
                           {orientationPolicy.blockReason}
                         </div>
                       )}
+                    </div>
+
+                    {/* Soundtrack Selection inside Reel Exporter */}
+                    <div className="mt-5 space-y-2">
+                      <label
+                        htmlFor="reel-soundtrack-select"
+                        className="block font-mono-telemetry text-[11px] uppercase tracking-wider text-[#9B978E]"
+                      >
+                        Video Soundtrack ({customAudioName ? `Custom: ${customAudioName}` : getTrackById(selectedTrackId).inspiredBy})
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          id="reel-soundtrack-select"
+                          value={customAudioUrl ? "custom" : selectedTrackId}
+                          onChange={(e) => {
+                            if (e.target.value !== "custom") {
+                              handleClearCustomAudio();
+                              setSelectedTrackId(e.target.value as StudioTrackId);
+                              setRenderedReel(null);
+                            }
+                          }}
+                          className="min-w-[220px] flex-1 rounded-xl border border-white/15 bg-[#0B0B0D] px-3 py-2 text-xs text-[#F2EFE9]"
+                        >
+                          {STUDIO_SOUNDTRACKS.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.title} — {t.inspiredBy}
+                            </option>
+                          ))}
+                          {customAudioName && (
+                            <option value="custom">Uploaded: {customAudioName}</option>
+                          )}
+                        </select>
+                        <label className="cursor-pointer rounded-xl border border-white/20 px-3.5 py-2 font-mono-telemetry text-[11px] uppercase text-white hover:border-[#E8FF47]">
+                          Upload Song
+                          <input
+                            type="file"
+                            accept="audio/*,.mp3,.m4a,.wav,.ogg"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) handleUploadCustomAudio(f);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
 
                     {isRenderingReel && (

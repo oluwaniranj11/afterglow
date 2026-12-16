@@ -136,15 +136,41 @@ function parseFlexibleDate(datePart: string, timePart?: string): number {
   return Number.isNaN(dt.getTime()) ? Date.now() : dt.getTime();
 }
 
+function stripExportNoise(text: string): string {
+  return text
+    .replace(/[\u200E\u200F\u202A-\u202E]/g, "")
+    .replace(/\b(?:IMG|VID|PTT|AUD|DOC|STK)-\d{6,8}-WA\d+\.[a-z0-9]{2,5}\b/gi, "")
+    .replace(/\(file attached\)/gi, "")
+    .replace(/<Media omitted>/gi, "")
+    .replace(/<This message was edited>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function isSystemWhatsAppLine(text: string): boolean {
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase().trim();
+  if (!lower) return true;
   return (
-    lower.includes("messages and calls are end-to-end encrypted") ||
-    lower === "<media omitted>" ||
+    lower === "null" ||
     lower === "image omitted" ||
     lower === "video omitted" ||
+    lower === "audio omitted" ||
     lower === "sticker omitted" ||
-    lower === "this message was deleted"
+    lower === "gif omitted" ||
+    lower === "document omitted" ||
+    lower === "contact card omitted" ||
+    lower === "this message was deleted" ||
+    lower === "you deleted this message" ||
+    lower === "waiting for this message" ||
+    lower === "missed voice call" ||
+    lower === "missed video call" ||
+    lower === "missed group voice call" ||
+    lower === "missed group video call" ||
+    lower.includes("messages and calls are end-to-end encrypted") ||
+    lower.includes("your security code with") ||
+    lower.includes("turned on disappearing messages") ||
+    lower.includes("changed the subject from") ||
+    lower.includes("changed this group's icon")
   );
 }
 
@@ -261,16 +287,17 @@ export function parseChatInput(params: {
       /^\[?(\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)\]?(?:\s*-\s*|\s+)([^:\n]{1,60}):\s(.+)$/;
 
     for (let i = 0; i < lines.length && messages.length < 15000; i++) {
-      const line = lines[i].trim();
+      const line = lines[i].replace(/^[\u200E\u200F]+/, "").trim();
       if (!line) continue;
 
       const match = line.match(waRegex);
       if (match) {
         const [, dateStr, timeStr, rawSender, rawBody] = match;
-        const cleanBody = sanitizeText(rawBody, 700);
+        const stripped = stripExportNoise(rawBody);
+        const cleanBody = sanitizeText(stripped, 700);
         if (!cleanBody || isSystemWhatsAppLine(cleanBody)) continue;
 
-        const sender = sanitizeText(rawSender, 60) || "Contact";
+        const sender = sanitizeText(stripExportNoise(rawSender), 60) || "Contact";
         const ts = parseFlexibleDate(dateStr, timeStr);
         participants.add(sender);
         messages.push({
@@ -282,9 +309,10 @@ export function parseChatInput(params: {
           sentiment: scoreSentiment(cleanBody, ts),
         });
       } else if (messages.length > 0 && !/^\d{1,4}[/.-]\d{1,2}/.test(line)) {
-        // Multiline continuation
+        const cleanedLine = stripExportNoise(line);
+        if (!cleanedLine || isSystemWhatsAppLine(cleanedLine)) continue;
         const prev = messages[messages.length - 1];
-        const joined = sanitizeText(`${prev.text} ${line}`, 700);
+        const joined = sanitizeText(`${prev.text} ${cleanedLine}`, 700);
         prev.text = joined;
         prev.sentiment = scoreSentiment(joined, prev.timestamp);
       }

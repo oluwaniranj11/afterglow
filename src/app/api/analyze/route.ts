@@ -45,7 +45,7 @@ export async function POST(request: Request) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey) {
       try {
-        const prompt = `Write a concise, mature, poetic 2-sentence summary for a ${data.year} personal year recap. Mood blend: ${data.overallBlend.scrapbook}% Scrapbook, ${data.overallBlend.kinetic}% Bold Kinetic, ${data.overallBlend.cinema}% Cinema. Peak month: ${data.peakMonth} around ${data.peakHourLabel}. Recurring words: ${cleanWords.join(", ") || "memories"}. User reflection: ${cleanNote || "none"}. Do not use clichés or exclamation marks.`;
+        const prompt = `Write a concise, warm, deeply human 2-sentence epilogue for a ${data.year} personal year recap. Tone: ${data.dominantMood}. Peak season: ${data.peakMonth} around ${data.peakHourLabel}. Recurring human themes: ${cleanWords.join(", ") || "shared memories"}. User reflection: ${cleanNote || "none"}. Never mention percentages, system labels, Scrapbook/Kinetic/Cinema words, or generic clichés.`;
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
@@ -76,14 +76,15 @@ export async function POST(request: Request) {
       }
     }
 
+    const themeHint = cleanWords[0] ? `"${cleanWords[0]}"` : "the quiet rituals";
     return NextResponse.json({
       enrichedBy: "deterministic",
       archetypeSummary:
         data.dominantMood === "kinetic"
-          ? `Defined by ${data.peakMonth} momentum and ${data.totalMessages.toLocaleString()} captured exchanges, your ${data.year} moved with decisive speed and unmistakable clarity.`
+          ? `Defined by ${data.peakMonth} energy and conversations that refused to slow down, your ${data.year} moved with unforgettable momentum and heart.`
           : data.dominantMood === "cinema"
-            ? `Unfolding around ${data.peakHourLabel} in ${data.peakMonth}, your ${data.year} carried quiet gravity—turning ${data.totalMedia} frames and late-night threads into a cohesive arc.`
-            : `Anchored by ${cleanWords[0] ? `"${cleanWords[0]}"` : "small rituals"} and ${data.totalMedia} keepsake frames, your ${data.year} lingered in warm light and unhurried presence.`,
+            ? `Unfolding around ${data.peakHourLabel} in ${data.peakMonth}, your ${data.year} carried quiet gravity—turning honest late-night talks and shared memories into a lasting story.`
+            : `Built on ${themeHint}, unhurried check-ins, and the warmth of ${data.peakMonth}, your ${data.year} lingered in the moments that truly mattered.`,
     });
   } catch {
     return NextResponse.json(
