@@ -19,6 +19,7 @@ import {
   UploadCloud,
   Video,
 } from "lucide-react";
+import { ShareRecapPanel } from "@/components/ShareRecapPanel";
 import { WebStoryPlayer } from "@/components/WebStoryPlayer";
 import {
   STUDIO_SOUNDTRACKS,
@@ -847,6 +848,23 @@ export function StudioWorkspace({
                 </div>
               </div>
             </div>
+
+            {/* Direct DM & Status Share Hub */}
+            <ShareRecapPanel
+              analysis={analysis}
+              mediaAssets={mediaAssets}
+              trackId={selectedTrackId}
+              renderedReel={renderedReel}
+              posterUrl={posterUrl}
+              onPosterGenerated={(url) => setPosterUrl(url)}
+              onRequestRenderReel={() => {
+                setActiveTab("reel");
+                setTimeout(() => {
+                  handleRenderReel();
+                }, 120);
+              }}
+              isRenderingReel={isRenderingReel}
+            />
 
             {/* Result Tabs */}
             <div className="flex flex-wrap gap-2 border-b border-white/10 pb-4">
